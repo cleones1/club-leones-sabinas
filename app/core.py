@@ -19,7 +19,7 @@ from reportlab.lib.units import mm
 from reportlab.lib.utils import ImageReader
 
 from .database import Base, engine, get_db, SessionLocal
-from .models import Member, MemberPhoto, FamilyMember, Membership, Payment, PoolPass, ClubSetting, MemberBillingProfile, MonthlyCharge, ManualDebt, ManualDebtCancellation, DebtPaymentAllocation, PaymentAudit, User
+from .models import Member, MemberPhoto, FamilyMember, Membership, Payment, PoolPass, ClubSetting, MemberBillingProfile, MonthlyCharge, ManualDebt, ManualDebtCancellation, DebtPaymentAllocation, PaymentAudit, BalanceAdjustment, User
 from .public_models import PublicRental, PublicRentalPayment
 from .auth import hash_password, verify_password, password_needs_rehash
 
@@ -177,6 +177,11 @@ def pool_accounting_access_dates(plan_type: str, installment: int = 0):
             return date(2026, 11, 1), date(2027, 2, 28)
         if installment == 3:
             return date(2027, 3, 1), POOL_ACCOUNTING_END
+    if label.startswith("pensionado anual"):
+        if installment == 1:
+            return POOL_ACCOUNTING_START, date(2026, 12, 31)
+        if installment == 2:
+            return date(2027, 1, 1), POOL_ACCOUNTING_END
     return None
 
 
@@ -198,6 +203,13 @@ def normalize_pool_accounting_passes(db: Session):
             except (TypeError, ValueError, IndexError):
                 installment = 0
             dates = pool_accounting_access_dates("Trimestral anual", installment)
+
+        elif label.startswith("Pensionado anual "):
+            try:
+                installment = int(label.split("Pensionado anual ", 1)[1].split("/", 1)[0])
+            except (TypeError, ValueError, IndexError):
+                installment = 0
+            dates = pool_accounting_access_dates("Pensionado anual", installment)
 
         if dates and (pool_pass.start_date != dates[0] or pool_pass.end_date != dates[1]):
             pool_pass.start_date, pool_pass.end_date = dates
@@ -310,6 +322,11 @@ def ensure_monthly_charges(db: Session, target_day: date | None = None, update_c
             db.add(MonthlyCharge(member_id=member.id, period=period, base_amount=amount, late_fee=0, paid_amount=0, due_date=due))
             changed = True
         elif charge and update_current_amount and (charge.paid_amount or 0) == 0:
+            if db.query(BalanceAdjustment.id).filter(
+                BalanceAdjustment.target_type == "monthly",
+                BalanceAdjustment.target_id == charge.id,
+            ).first():
+                continue
             linked_ids = [
                 payment_id for (payment_id,) in db.query(DebtPaymentAllocation.payment_id).filter(
                     DebtPaymentAllocation.target_type == "monthly",
@@ -339,6 +356,12 @@ def refresh_late_fees(db: Session, target_day: date | None = None):
     changed = False
     charges = db.query(MonthlyCharge).all()
     for charge in charges:
+        # Un ajuste del administrador principal prevalece sobre el recálculo automático.
+        if db.query(BalanceAdjustment.id).filter(
+            BalanceAdjustment.target_type == "monthly",
+            BalanceAdjustment.target_id == charge.id,
+        ).first():
+            continue
         # Si al terminar el día 30 no está liquidada, se carga 10% de la mensualidad base.
         base_pending = round((charge.base_amount or 0) - (charge.paid_amount or 0), 2)
         if target_day > charge.due_date and base_pending > 0 and (charge.late_fee or 0) == 0:
@@ -551,6 +574,41 @@ def require_admin(request: Request, db: Session):
     if not u or u.role != "admin" or not u.active:
         raise HTTPException(403)
     return u
+
+
+PRIMARY_ADMIN_SETTING_KEY = "primary_admin_user_id"
+
+
+def primary_admin_id(db: Session):
+    setting = db.query(ClubSetting).filter(ClubSetting.key == PRIMARY_ADMIN_SETTING_KEY).first()
+    configured_id = None
+    if setting and (setting.value or "").isdigit():
+        configured_id = int(setting.value)
+        configured = db.get(User, configured_id)
+        if configured and configured.role == "admin" and configured.active:
+            return configured_id
+
+    first = db.query(User).filter(User.role == "admin", User.active == True).order_by(User.id.asc()).first()
+    if not first:
+        return None
+
+    if setting:
+        setting.value = str(first.id)
+    else:
+        db.add(ClubSetting(key=PRIMARY_ADMIN_SETTING_KEY, value=str(first.id)))
+    db.commit()
+    return first.id
+
+
+def is_primary_admin(user: User | None, db: Session):
+    return bool(user and user.active and user.role == "admin" and user.id == primary_admin_id(db))
+
+
+def require_primary_admin(request: Request, db: Session):
+    user = require_admin(request, db)
+    if not is_primary_admin(user, db):
+        raise HTTPException(403, "Esta función está reservada al administrador principal.")
+    return user
 
 
 def require_member(request: Request, db: Session):
@@ -841,7 +899,7 @@ def logout(request: Request):
 
 @app.get("/admin", response_class=HTMLResponse)
 def admin_dashboard(request: Request, db: Session = Depends(get_db)):
-    require_admin(request, db)
+    current_admin = require_admin(request, db)
     sync_finances(db)
     members = db.query(Member).order_by(Member.created_at.desc()).all()
     active = sum(1 for m in members if m.active)
@@ -863,6 +921,7 @@ def admin_dashboard(request: Request, db: Session = Depends(get_db)):
         "monthly_fee": monthly_fee_amount(db, "Regular"),
         "monthly_fee_pensionado": monthly_fee_amount(db, "Pensionado"),
         "member_type_map": {m.id: member_billing_type(db, m.id) for m in members},
+        "is_primary_admin": is_primary_admin(current_admin, db),
     })
 
 
@@ -1032,8 +1091,8 @@ def pay_member_dues(
         raise HTTPException(404)
 
     plan = (plan or "").strip()
-    if plan not in ("Mensual", "Trimestral", "Anual"):
-        raise HTTPException(400, "Selecciona un plan Mensual, Trimestral o Anual.")
+    if plan not in ("Mensual", "Trimestral", "Pensionado2", "Anual"):
+        raise HTTPException(400, "Selecciona un plan Mensual, Trimestral, 2 parcialidades o Anual.")
 
     member_type = member_billing_type(db, m.id)
     fee = member_monthly_fee(db, m.id)
@@ -1055,7 +1114,10 @@ def pay_member_dues(
     plan_monthly_fee = special_fee or fee
 
     is_regular_quarterly_annual = member_type == "Regular" and plan == "Trimestral"
-    uses_accounting_year = is_regular_quarterly_annual or plan == "Anual"
+    is_pensionado_two_installments = member_type == "Pensionado" and plan == "Pensionado2"
+    if plan == "Pensionado2" and member_type != "Pensionado":
+        raise HTTPException(400, "El plan de 2 parcialidades es exclusivo para socios Pensionados/Jubilados.")
+    uses_accounting_year = is_regular_quarterly_annual or is_pensionado_two_installments or plan == "Anual"
     annual_start = POOL_ACCOUNTING_MONTH_START if uses_accounting_year else month_start_from_period(start_period)
     cursor = annual_start
     months_to_cover = 1
@@ -1129,6 +1191,69 @@ def pay_member_dues(
         months_to_cover = 4
         installment_label = f"Parcialidad {quarterly_installment}/3"
 
+    elif is_pensionado_two_installments:
+        try:
+            quarterly_installment = int(quarterly_installment)
+        except (TypeError, ValueError):
+            quarterly_installment = 0
+        if quarterly_installment not in (1, 2):
+            raise HTTPException(400, "Selecciona la parcialidad 1 o 2 del plan para Pensionado/Jubilado.")
+
+        annual_plan_total = round(plan_monthly_fee * 12, 2)
+        first_installment = round(annual_plan_total / 2, 2)
+        suggested_installments = (
+            first_installment,
+            round(annual_plan_total - first_installment, 2),
+        )
+        suggested_amount = suggested_installments[quarterly_installment - 1]
+        plan_base_total = round(float(regular_plan_amount or 0), 2) or suggested_amount
+
+        standard_installment_value = round(plan_monthly_fee * 6, 2)
+        if plan_base_total <= 0:
+            raise HTTPException(400, "El importe base de la parcialidad debe ser mayor a cero.")
+        if plan_base_total > standard_installment_value:
+            raise HTTPException(
+                400,
+                f"El importe base de esta parcialidad no puede superar ${standard_installment_value:,.2f}. "
+                "Captura cualquier comisión adicional en su campo separado."
+            )
+
+        annual_period = f"{annual_start.year:04d}-{annual_start.month:02d}"
+        cancelled_ids = db.query(PaymentAudit.payment_id).filter(
+            PaymentAudit.payment_kind == "member",
+            PaymentAudit.action == "cancelled",
+        )
+        existing = db.query(Payment).filter(
+            Payment.member_id == m.id,
+            Payment.concept.like("%Pensionado anual 2 parcialidades%"),
+            Payment.reference.like(f"%Anualidad {annual_period}%"),
+            Payment.reference.like(f"%Parcialidad {quarterly_installment}/2%"),
+            ~Payment.id.in_(cancelled_ids),
+        ).first()
+        if existing:
+            raise HTTPException(
+                400,
+                f"La parcialidad {quarterly_installment}/2 de esta anualidad ya fue registrada."
+            )
+
+        if quarterly_installment > 1:
+            previous = db.query(Payment).filter(
+                Payment.member_id == m.id,
+                Payment.concept.like("%Pensionado anual 2 parcialidades%"),
+                Payment.reference.like(f"%Anualidad {annual_period}%"),
+                Payment.reference.like(f"%Parcialidad {quarterly_installment - 1}/2%"),
+                ~Payment.id.in_(cancelled_ids),
+            ).first()
+            if not previous:
+                raise HTTPException(
+                    400,
+                    "Primero registra la parcialidad 1/2 de esta anualidad."
+                )
+
+        cursor = shift_months(annual_start, (quarterly_installment - 1) * 6)
+        months_to_cover = 6
+        installment_label = f"Parcialidad {quarterly_installment}/2"
+
     elif member_type == "Regular" and plan == "Anual":
         months_to_cover = 12
         standard_total = round(plan_monthly_fee * 12, 2)
@@ -1157,7 +1282,7 @@ def pay_member_dues(
     covered = []
     base_remaining = plan_base_total
     attempts = 0
-    max_attempts = 4 if is_regular_quarterly_annual else (12 if plan == "Anual" else 48)
+    max_attempts = 4 if is_regular_quarterly_annual else (6 if is_pensionado_two_installments else (12 if plan == "Anual" else 48))
 
     while len(covered) < months_to_cover and attempts < max_attempts:
         period = f"{cursor.year:04d}-{cursor.month:02d}"
@@ -1166,7 +1291,7 @@ def pay_member_dues(
             MonthlyCharge.period == period,
         ).first()
 
-        if (is_regular_quarterly_annual or plan == "Anual") and charge and monthly_charge_balance(charge) <= 0:
+        if (is_regular_quarterly_annual or is_pensionado_two_installments or plan == "Anual") and charge and monthly_charge_balance(charge) <= 0:
             raise HTTPException(
                 400,
                 f"{period_label(period)} ya está cubierto dentro del año contable 27/07/2026–30/06/2027."
@@ -1253,6 +1378,17 @@ def pay_member_dues(
             "Trimestral anual",
             installment_label,
         ]
+    elif is_pensionado_two_installments:
+        annual_period = f"{annual_start.year:04d}-{annual_start.month:02d}"
+        note = (
+            f"Anualidad {annual_period} · Parcialidad {quarterly_installment}/2 · "
+            f"Cobertura {period_label(first_period)} a {period_label(last_period)}"
+        )
+        concept_parts = [
+            "Cuota de socio",
+            "Pensionado anual 2 parcialidades",
+            installment_label,
+        ]
     else:
         note = f"{plan}: {period_label(first_period)} a {period_label(last_period)}"
         concept_parts = [f"Cuota de socio · {plan}"]
@@ -1267,7 +1403,10 @@ def pay_member_dues(
     if special_fee is not None:
         concept_parts.append("Cuota especial $" + f"{special_fee:.2f}")
     if plan_base_total is not None:
-        concept_parts.append("Plan regular $" + f"{plan_base_total:.2f}")
+        concept_parts.append(
+            ("Plan pensionado $" if is_pensionado_two_installments else "Plan regular $")
+            + f"{plan_base_total:.2f}"
+        )
         if plan_discount > 0:
             concept_parts.append(f"Descuento de plan ${plan_discount:.2f}")
         if annual_plan_total is not None:
@@ -1304,10 +1443,22 @@ def pay_member_dues(
             amount=balance,
         ))
 
-    pool_plan_name = f"Trimestral anual {quarterly_installment}/3" if is_regular_quarterly_annual else plan
+    if is_regular_quarterly_annual:
+        pool_plan_name = f"Trimestral anual {quarterly_installment}/3"
+        accounting_plan = "Trimestral anual"
+        accounting_installment = quarterly_installment
+    elif is_pensionado_two_installments:
+        pool_plan_name = f"Pensionado anual {quarterly_installment}/2"
+        accounting_plan = "Pensionado anual"
+        accounting_installment = quarterly_installment
+    else:
+        pool_plan_name = plan
+        accounting_plan = plan
+        accounting_installment = 0
+
     accounting_dates = pool_accounting_access_dates(
-        "Trimestral anual" if is_regular_quarterly_annual else plan,
-        quarterly_installment if is_regular_quarterly_annual else 0,
+        accounting_plan,
+        accounting_installment,
     )
     if accounting_dates:
         access_start, access_end = accounting_dates

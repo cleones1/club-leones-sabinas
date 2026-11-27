@@ -102,6 +102,8 @@ def _wrap(text: str, limit: int = 37):
 
 def _plan_from_payment(payment: Payment):
     text = f"{payment.concept or ''} {payment.reference or ''}".lower()
+    if "pensionado anual 2 parcialidades" in text:
+        return "Pensionado anual 2 parcialidades", 6
     if "trimestral anual" in text:
         return "Trimestral anual", 4
     if "anual" in text:
@@ -127,12 +129,12 @@ def _special_monthly_fee_from_payment(payment: Payment):
 def _regular_plan_amount_from_payment(payment: Payment):
     for piece in (payment.concept or "").split("·"):
         item = piece.strip()
-        prefix = "Plan regular $"
-        if item.startswith(prefix):
-            try:
-                return max(0.0, round(float(item[len(prefix):].strip()), 2))
-            except (TypeError, ValueError):
-                return None
+        for prefix in ("Plan regular $", "Plan pensionado $"):
+            if item.startswith(prefix):
+                try:
+                    return max(0.0, round(float(item[len(prefix):].strip()), 2))
+                except (TypeError, ValueError):
+                    return None
     return None
 
 
@@ -163,7 +165,7 @@ def _annual_plan_amount_from_payment(payment: Payment):
 def _installment_from_payment(payment: Payment):
     for piece in (payment.concept or "").split("·"):
         item = piece.strip()
-        if item.startswith("Parcialidad ") and "/3" in item:
+        if item.startswith("Parcialidad ") and ("/3" in item or "/2" in item):
             return item
     return ""
 

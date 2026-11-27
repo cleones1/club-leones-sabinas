@@ -175,6 +175,20 @@ class User(Base):
     member = relationship("Member", back_populates="user")
 
 
+class BalanceAdjustment(Base):
+    __tablename__ = "balance_adjustments"
+    id = Column(Integer, primary_key=True)
+    member_id = Column(Integer, ForeignKey("members.id"), nullable=False, index=True)
+    target_type = Column(String(20), nullable=False, index=True)  # monthly / manual
+    target_id = Column(Integer, nullable=False, index=True)
+    action = Column(String(20), nullable=False, index=True)  # adjusted / cleared
+    reason = Column(Text, nullable=False)
+    before_data = Column(Text, default="")
+    after_data = Column(Text, default="")
+    admin_user_id = Column(Integer, ForeignKey("users.id"), nullable=False, index=True)
+    created_at = Column(DateTime, default=datetime.utcnow, index=True)
+
+
 class PaymentAudit(Base):
     __tablename__ = "payment_audits"
     id = Column(Integer, primary_key=True)
