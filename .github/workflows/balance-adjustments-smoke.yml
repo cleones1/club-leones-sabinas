@@ -1,0 +1,182 @@
+name: Balance adjustments feature smoke
+
+on:
+  push:
+    branches: [balance-adjustments-pensionado-2-2026-11-27]
+    paths:
+      - 'app/**'
+      - 'requirements.txt'
+      - '.github/workflows/balance-adjustments-smoke.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  smoke:
+    runs-on: ubuntu-latest
+    env:
+      DATABASE_URL: sqlite:///./feature-smoke.db
+      SESSION_SECRET: feature-smoke-session-key
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install -r requirements.txt
+      - run: pip install httpx2
+      - run: python -m compileall -q app
+      - name: Feature smoke tests
+        run: |
+          python - <<'PY'
+          import base64, json
+          from datetime import date
+          from itsdangerous import TimestampSigner
+          from fastapi.testclient import TestClient
+
+          from app.main import app
+          from app.database import SessionLocal
+          from app.models import (
+              User, Member, MemberBillingProfile, ClubSetting, Payment, PoolPass,
+              DebtPaymentAllocation, ManualDebt, BalanceAdjustment
+          )
+
+          SECRET = "feature-smoke-session-key"
+
+          def session_cookie(user_id):
+              payload = base64.b64encode(json.dumps({"user_id": user_id}).encode("utf-8"))
+              return TimestampSigner(SECRET).sign(payload).decode("utf-8")
+
+          db = SessionLocal()
+          try:
+              principal = User(email="principal-test@example.invalid", password_hash="test", role="admin", active=True)
+              secondary = User(email="secondary-test@example.invalid", password_hash="test", role="admin", active=True)
+              db.add(principal)
+              db.add(secondary)
+              db.flush()
+
+              member = Member(
+                  member_number="PEN-TEST-001",
+                  first_name="Socio",
+                  last_name="Pensionado",
+                  email="pensionado-test@example.invalid",
+                  phone="",
+                  qr_token="pensionado-test-token",
+                  active=True,
+              )
+              db.add(member)
+              db.flush()
+              db.add(MemberBillingProfile(member_id=member.id, member_type="Pensionado"))
+
+              for key, value in (
+                  ("monthly_fee_amount", "920.00"),
+                  ("monthly_fee_pensionado_amount", "460.00"),
+              ):
+                  row = db.query(ClubSetting).filter(ClubSetting.key == key).first()
+                  if row:
+                      row.value = value
+                  else:
+                      db.add(ClubSetting(key=key, value=value))
+              db.commit()
+              principal_id = principal.id
+              secondary_id = secondary.id
+              member_id = member.id
+          finally:
+              db.close()
+
+          with TestClient(app, base_url="https://club-leones-sabinas.onrender.com") as client:
+              client.cookies.set("club_session", session_cookie(principal_id))
+              assert client.get("/admin/ajustes-saldo").status_code == 200
+
+              first = client.post(
+                  f"/admin/socios/{member_id}/cuota/pagar",
+                  data={
+                      "plan": "Pensionado2",
+                      "quarterly_installment": "1",
+                      "method": "Efectivo",
+                      "regular_plan_amount": "2760.00",
+                      "special_monthly_fee": "0",
+                      "msi_commission_amount": "0",
+                      "coronacion_amount": "0",
+                      "posada_amount": "0",
+                  },
+                  headers={"Origin": "https://club-leones-sabinas.onrender.com"},
+                  follow_redirects=False,
+              )
+              assert first.status_code == 303, (first.status_code, first.text)
+
+          db = SessionLocal()
+          try:
+              payments = db.query(Payment).filter(Payment.member_id == member_id).all()
+              assert len(payments) == 1
+              assert "Pensionado anual 2 parcialidades" in payments[0].concept
+              pool = db.query(PoolPass).filter(PoolPass.payment_id == payments[0].id).first()
+              assert pool.start_date == date(2026, 7, 27)
+              assert pool.end_date == date(2026, 12, 31)
+              assert db.query(DebtPaymentAllocation).filter(
+                  DebtPaymentAllocation.payment_id == payments[0].id,
+                  DebtPaymentAllocation.target_type == "monthly",
+              ).count() == 6
+          finally:
+              db.close()
+
+          with TestClient(app, base_url="https://club-leones-sabinas.onrender.com") as client:
+              client.cookies.set("club_session", session_cookie(principal_id))
+              second = client.post(
+                  f"/admin/socios/{member_id}/cuota/pagar",
+                  data={
+                      "plan": "Pensionado2",
+                      "quarterly_installment": "2",
+                      "method": "Efectivo",
+                      "regular_plan_amount": "2760.00",
+                      "special_monthly_fee": "0",
+                      "msi_commission_amount": "0",
+                      "coronacion_amount": "0",
+                      "posada_amount": "0",
+                  },
+                  headers={"Origin": "https://club-leones-sabinas.onrender.com"},
+                  follow_redirects=False,
+              )
+              assert second.status_code == 303, (second.status_code, second.text)
+
+          db = SessionLocal()
+          try:
+              payments = db.query(Payment).filter(Payment.member_id == member_id).order_by(Payment.id).all()
+              assert len(payments) == 2
+              pool = db.query(PoolPass).filter(PoolPass.payment_id == payments[1].id).first()
+              assert pool.start_date == date(2027, 1, 1)
+              assert pool.end_date == date(2027, 6, 30)
+              debt = ManualDebt(member_id=member_id, concept="Captura incorrecta", amount=500.0, paid_amount=0)
+              db.add(debt)
+              db.commit()
+              debt_id = debt.id
+          finally:
+              db.close()
+
+          with TestClient(app, base_url="https://club-leones-sabinas.onrender.com") as client:
+              client.cookies.set("club_session", session_cookie(principal_id))
+              cleared = client.post(
+                  f"/admin/ajustes-saldo/{member_id}/otro-adeudo/{debt_id}",
+                  data={"mode": "clear", "new_amount": "500", "reason": "Corrección de mala captura"},
+                  headers={"Origin": "https://club-leones-sabinas.onrender.com"},
+                  follow_redirects=False,
+              )
+              assert cleared.status_code == 303, (cleared.status_code, cleared.text)
+
+          db = SessionLocal()
+          try:
+              debt = db.get(ManualDebt, debt_id)
+              assert debt.amount == 0
+              audit = db.query(BalanceAdjustment).filter(
+                  BalanceAdjustment.target_type == "manual",
+                  BalanceAdjustment.target_id == debt_id,
+              ).first()
+              assert audit is not None and audit.action == "cleared"
+          finally:
+              db.close()
+
+          with TestClient(app, base_url="https://club-leones-sabinas.onrender.com") as client:
+              client.cookies.set("club_session", session_cookie(secondary_id))
+              assert client.get("/admin/ajustes-saldo").status_code == 403
+
+          print("feature smoke tests: OK")
+          PY
