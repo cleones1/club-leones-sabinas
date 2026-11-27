@@ -1,0 +1,98 @@
+{% extends "base.html" %}{% block title %}Ajustes de saldo · Club de Leones de Sabinas{% endblock %}{% block content %}
+<div class="page-head">
+  <div><span class="eyebrow">ADMINISTRADOR PRINCIPAL · CONTROL CONTABLE</span><h1>Ajustes de saldo</h1></div>
+  <div class="actions"><span class="badge warning">Acceso exclusivo</span><a class="btn secondary" href="/admin">← Panel</a></div>
+</div>
+
+{% if saved %}<div class="alert success">Ajuste guardado correctamente. El movimiento quedó registrado en la bitácora.</div>{% endif %}
+
+<section class="card">
+  <div class="section-title"><div><h2>Buscar socio</h2><small>Localiza el saldo capturado incorrectamente.</small></div></div>
+  <form class="compact-form" method="get" action="/admin/ajustes-saldo">
+    <label class="wide">Nombre, número o correo<input name="q" value="{{search}}" placeholder="Buscar socio..."></label>
+    <button>Buscar</button>
+  </form>
+  <div class="table-wrap"><table>
+    <thead><tr><th>Socio</th><th>Saldo pendiente</th><th></th></tr></thead>
+    <tbody>
+    {% for m,balance in member_rows %}
+      <tr><td><strong>{{m.first_name}} {{m.last_name}}</strong><small>{{m.member_number}}</small></td><td><strong>${{"{:,.2f}".format(balance)}}</strong></td><td><a class="mini-btn" href="/admin/ajustes-saldo?member_id={{m.id}}">Revisar saldo</a></td></tr>
+    {% else %}
+      <tr><td colspan="3">No hay socios con saldo pendiente en esta búsqueda.</td></tr>
+    {% endfor %}
+    </tbody>
+  </table></div>
+</section>
+
+{% if selected %}
+<section class="card debt-card">
+  <div class="section-title"><div><span class="eyebrow">{{selected.member_number}}</span><h2>{{selected.first_name}} {{selected.last_name}}</h2></div><span class="badge {{'danger' if selected_balance > 0 else 'success'}}">Saldo ${{"{:,.2f}".format(selected_balance)}}</span></div>
+  <p><b>Importante:</b> esta área corrige únicamente obligaciones pendientes por malas capturas. Los pagos históricos no se eliminan ni se reducen.</p>
+</section>
+
+<section class="card">
+  <div class="section-title"><div><h2>Mensualidades</h2><small>Corrige mensualidad/recargo o deja el saldo pendiente en $0.</small></div></div>
+  <div class="table-wrap"><table>
+    <thead><tr><th>Periodo</th><th>Pagado</th><th>Saldo</th><th>Ajuste del principal</th></tr></thead>
+    <tbody>
+    {% for c in monthly %}
+      {% if monthly_balance(c) > 0 %}
+      <tr>
+        <td><strong>{{period_label(c.period)}}</strong><small>Base actual: ${{"{:,.2f}".format(c.base_amount)}} · Recargo: ${{"{:,.2f}".format(c.late_fee)}}</small></td>
+        <td>${{"{:,.2f}".format(c.paid_amount)}}</td>
+        <td><strong>${{"{:,.2f}".format(monthly_balance(c))}}</strong></td>
+        <td>
+          <form class="compact-form" action="/admin/ajustes-saldo/{{selected.id}}/mensualidad/{{c.id}}" method="post">
+            <label>Nueva mensualidad<input name="new_base_amount" type="number" min="0" step="0.01" value="{{'%.2f'|format(c.base_amount)}}" required></label>
+            <label>Nuevo recargo<input name="new_late_fee" type="number" min="0" step="0.01" value="{{'%.2f'|format(c.late_fee)}}" required></label>
+            <label class="wide">Motivo del ajuste<input name="reason" maxlength="500" required placeholder="Ej. Cuota capturada por error"></label>
+            <button name="mode" value="adjust">Guardar ajuste</button>
+            <button class="danger" name="mode" value="clear" onclick="return confirm('¿Dejar el saldo pendiente de esta mensualidad en $0? Los pagos existentes se conservarán.');">Dejar saldo en $0</button>
+          </form>
+        </td>
+      </tr>
+      {% endif %}
+    {% else %}<tr><td colspan="4">No hay mensualidades registradas.</td></tr>{% endfor %}
+    </tbody>
+  </table></div>
+</section>
+
+<section class="card">
+  <div class="section-title"><div><h2>Otros adeudos</h2><small>Ajusta el importe total o elimina únicamente el saldo pendiente.</small></div></div>
+  <div class="table-wrap"><table>
+    <thead><tr><th>Concepto</th><th>Pagado</th><th>Saldo</th><th>Ajuste del principal</th></tr></thead>
+    <tbody>
+    {% for d in manual %}
+      {% if manual_balance(d) > 0 and not d.cancellation %}
+      <tr>
+        <td><strong>{{d.concept}}</strong><small>Importe actual: ${{"{:,.2f}".format(d.amount)}}</small></td>
+        <td>${{"{:,.2f}".format(d.paid_amount)}}</td>
+        <td><strong>${{"{:,.2f}".format(manual_balance(d))}}</strong></td>
+        <td>
+          <form class="compact-form" action="/admin/ajustes-saldo/{{selected.id}}/otro-adeudo/{{d.id}}" method="post">
+            <label>Nuevo importe total<input name="new_amount" type="number" min="{{'%.2f'|format(d.paid_amount)}}" step="0.01" value="{{'%.2f'|format(d.amount)}}" required></label>
+            <label class="wide">Motivo del ajuste<input name="reason" maxlength="500" required placeholder="Ej. Adeudo duplicado por mala captura"></label>
+            <button name="mode" value="adjust">Guardar ajuste</button>
+            <button class="danger" name="mode" value="clear" onclick="return confirm('¿Dejar el saldo pendiente de este adeudo en $0? Los pagos existentes se conservarán.');">Dejar saldo en $0</button>
+          </form>
+        </td>
+      </tr>
+      {% endif %}
+    {% else %}<tr><td colspan="4">No hay otros adeudos.</td></tr>{% endfor %}
+    </tbody>
+  </table></div>
+</section>
+
+<section class="card">
+  <div class="section-title"><div><h2>Bitácora de ajustes</h2><small>Historial inalterable de correcciones realizadas desde esta área.</small></div></div>
+  <div class="table-wrap"><table>
+    <thead><tr><th>Fecha</th><th>Destino</th><th>Acción</th><th>Motivo</th><th>Antes</th><th>Después</th></tr></thead>
+    <tbody>
+    {% for a in adjustments %}
+      <tr><td>{{a.created_at.strftime('%d/%m/%Y %H:%M')}}</td><td>{{'Mensualidad' if a.target_type == 'monthly' else 'Otro adeudo'}} #{{a.target_id}}</td><td><span class="badge {{'danger' if a.action == 'cleared' else 'warning'}}">{{'Saldo en $0' if a.action == 'cleared' else 'Ajustado'}}</span></td><td>{{a.reason}}</td><td><small>{{a.before_data}}</small></td><td><small>{{a.after_data}}</small></td></tr>
+    {% else %}<tr><td colspan="6">Aún no hay ajustes registrados para este socio.</td></tr>{% endfor %}
+    </tbody>
+  </table></div>
+</section>
+{% endif %}
+{% endblock %}

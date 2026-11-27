@@ -4,7 +4,7 @@
 {% if dues_payment_id %}<div class="alert success">Cuota registrada correctamente. <a target="_blank" href="/recibo-cuota/{{dues_payment_id}}.pdf"><b>Imprimir recibo</b></a></div>{% endif %}
 
 <div class="detail-grid">
-<section class="card"><h2>Estado general</h2><div class="member-status"><span class="badge {{status[1]}}">{{status[0]}}</span><b>Permanente</b><small>Membresía del club</small></div><hr><p><b>Número interno:</b> {{m.member_number}}</p><p><b>Tipo de socio:</b> <span class="badge {{'warning' if member_type == 'Pensionado' else 'muted'}}">{{member_type}}</span></p><p><b>Cuota mensual:</b> ${{"{:,.2f}".format(member_monthly_fee)}}</p><p><b>Cuota trimestral:</b> ${{"{:,.2f}".format(member_monthly_fee * 3)}}</p><p><b>Cuota anual:</b> ${{"{:,.2f}".format(member_monthly_fee * 12)}}</p><p><b>Correo:</b> {{m.email}}</p><p><b>Teléfono:</b> {{m.phone or '—'}}</p><p><b>Fecha de nacimiento:</b> {{m.birth_date.strftime('%d/%m/%Y') if m.birth_date else '—'}}</p><p><b>Dirección:</b> {{m.address or '—'}}</p><form action="/admin/socios/{{m.id}}/toggle" method="post"><button class="secondary">{{'Suspender socio' if m.active else 'Reactivar socio'}}</button></form></section>
+<section class="card"><h2>Estado general</h2><div class="member-status"><span class="badge {{status[1]}}">{{status[0]}}</span><b>Permanente</b><small>Membresía del club</small></div><hr><p><b>Número interno:</b> {{m.member_number}}</p><p><b>Tipo de socio:</b> <span class="badge {{'warning' if member_type == 'Pensionado' else 'muted'}}">{{member_type}}</span></p><p><b>Cuota mensual:</b> ${{"{:,.2f}".format(member_monthly_fee)}}</p>{% if member_type == 'Regular' %}<p><b>Anualidad en 3 parcialidades:</b> ${{"{:,.2f}".format(member_monthly_fee * 11)}} <small>total base con 1 mes condonado</small></p><p><b>Cuota anual:</b> ${{"{:,.2f}".format(member_monthly_fee * 11)}} <small>12 meses con 1 mes condonado</small></p>{% else %}<p><b>Cuota trimestral:</b> ${{"{:,.2f}".format(member_monthly_fee * 3)}}</p><p><b>Anualidad en 2 parcialidades:</b> ${{"{:,.2f}".format(member_monthly_fee * 12)}} <small>2 pagos de ${{"{:,.2f}".format(member_monthly_fee * 6)}}</small></p><p><b>Cuota anual:</b> ${{"{:,.2f}".format(member_monthly_fee * 12)}}</p>{% endif %}<p><b>Correo:</b> {{m.email}}</p><p><b>Teléfono:</b> {{m.phone or '—'}}</p><p><b>Fecha de nacimiento:</b> {{m.birth_date.strftime('%d/%m/%Y') if m.birth_date else '—'}}</p><p><b>Dirección:</b> {{m.address or '—'}}</p><form action="/admin/socios/{{m.id}}/toggle" method="post"><button class="secondary">{{'Suspender socio' if m.active else 'Reactivar socio'}}</button></form></section>
 <section class="card credential-preview"><h2>Credencial digital</h2><div class="credential"><div class="credential-person">{% if m.photo %}<img class="profile-photo" src="{{m.photo.data}}" alt="Foto del socio">{% endif %}<div><div class="credential-brand"><img src="https://www.lionsclubs.org/sites/default/files/division/marketing/brand/logos/Cards_Emblem_2Color.jpg" alt="Logo Club de Leones"><span>CLUB DE LEONES DE SABINAS</span></div><strong>{{m.first_name}} {{m.last_name}}</strong><small>{{m.member_number}}</small><small>Membresía: Permanente</small></div></div><img class="credential-qr" src="/qr/{{m.qr_token}}.png" alt="QR"></div></section>
 </div>
 
@@ -29,10 +29,15 @@
 <form id="dues-form" class="compact-form" action="/admin/socios/{{m.id}}/cuota/pagar" method="post" data-monthly="{{member_monthly_fee}}" data-member-type="{{member_type}}">
 <label>Plan<select id="dues-plan" name="plan" required>
 <option value="Mensual">Mensual</option>
-{% if member_type == 'Regular' %}<option value="Trimestral">Trimestral · anualidad en 3 parcialidades</option>{% else %}<option value="Trimestral">Trimestral · 3 mensualidades</option>{% endif %}
+{% if member_type == 'Regular' %}
+<option value="Trimestral">Anualidad en 3 parcialidades</option>
+{% else %}
+<option value="Trimestral">Trimestral · 3 mensualidades</option>
+<option value="Pensionado2">Anualidad en 2 parcialidades · Pensionado/Jubilado</option>
+{% endif %}
 <option value="Anual">Anual · pago de 12 meses{% if member_type == 'Regular' %} con 1 mes condonado{% endif %}</option>
 </select></label>
-<label id="dues-installment-wrap" style="display:none">Parcialidad del plan trimestral<select id="dues-installment" name="quarterly_installment"><option value="1">1 de 3</option><option value="2">2 de 3</option><option value="3">3 de 3</option></select><small>Las tres parcialidades completan la anualidad.</small></label>
+<label id="dues-installment-wrap" style="display:none"><span id="dues-installment-label">Parcialidad</span><select id="dues-installment" name="quarterly_installment"></select><small id="dues-installment-note"></small></label>
 <label id="dues-start-wrap"><span id="dues-start-label">Mes inicial</span><input id="dues-start" name="start_period" type="month" required><small id="dues-start-note"></small></label>
 <label id="dues-accounting-wrap" style="display:none">Año contable de alberca<input value="27/07/2026 al 30/06/2027" readonly><small>La credencial no tendrá vigencia fuera de estas fechas.</small></label>
 <label>Cuota mensual normal<input value="${{"{:,.2f}".format(member_monthly_fee)}}" readonly></label>
@@ -46,7 +51,7 @@
 <label class="wide">Referencia / nota<input name="reference" placeholder="Opcional"></label>
 <button type="submit">Registrar pago de cuota</button>
 </form>
-<small>{% if member_type == 'Regular' %}<b>Trimestral:</b> no son 3 meses de cuota; es la anualidad pagada en 3 parcialidades mensuales. La anualidad tiene 1 mes condonado y cada parcialidad cubre 4 meses del año. <b>Anual:</b> liquida los 12 meses en un solo pago con 1 mes condonado. {% else %}El plan trimestral cubre 3 mensualidades y el anual 12. {% endif %}<b>Año contable de alberca: 27/07/2026 al 30/06/2027.</b> Ninguna credencial anual o de las 3 parcialidades saldrá de ese rango. La comisión por meses sin intereses, Coronación y Posada se agregan por separado.</small>
+<small>{% if member_type == 'Regular' %}<b>3 parcialidades:</b> es la anualidad dividida en 3 pagos; tiene 1 mes condonado y cada parcialidad cubre 4 meses. <b>Anual:</b> cubre 12 meses con 1 mes condonado. {% else %}<b>2 parcialidades Pensionado/Jubilado:</b> divide la anualidad completa en 2 pagos; cada parcialidad cubre 6 meses. El plan trimestral normal sigue cubriendo 3 mensualidades y el anual 12. {% endif %}<b>Año contable de alberca: 27/07/2026 al 30/06/2027.</b> Las parcialidades anuales permanecen dentro de ese rango. La comisión por meses sin intereses, Coronación y Posada se agregan por separado.</small>
 </section>
 
 <section class="card" id="renta-instalaciones">
@@ -118,6 +123,8 @@
     const accountingWrap = document.getElementById('dues-accounting-wrap');
     const installmentWrap = document.getElementById('dues-installment-wrap');
     const installment = document.getElementById('dues-installment');
+    const installmentLabel = document.getElementById('dues-installment-label');
+    const installmentNote = document.getElementById('dues-installment-note');
     const total = document.getElementById('dues-total');
     const planAmountWrap = document.getElementById('dues-plan-amount-wrap');
     const planAmountLabel = document.getElementById('dues-plan-amount-label');
@@ -144,36 +151,58 @@
     function isRegularAnnual(){
       return memberType === 'Regular' && plan.value === 'Anual';
     }
+    function isPensionadoTwo(){
+      return memberType === 'Pensionado' && plan.value === 'Pensionado2';
+    }
     function annualBase(){
       const baseMonthly = specialEnabled.checked ? Math.max(0, Number(special.value || 0)) : monthly;
-      return baseMonthly * 11;
+      return baseMonthly * (memberType === 'Regular' ? 11 : 12);
     }
-    function quarterlySuggested(){
+    function installmentSuggested(){
       const annual = annualBase();
-      const first = Math.round((annual / 3) * 100) / 100;
+      const parts = isRegularQuarterly() ? 3 : 2;
+      const first = Math.round((annual / parts) * 100) / 100;
       const which = Number(installment.value || 1);
-      return which === 3 ? Math.round((annual - first * 2) * 100) / 100 : first;
+      return which === parts ? Math.round((annual - first * (parts - 1)) * 100) / 100 : first;
     }
     function monthsForPlan(){
       if (isRegularQuarterly()) return 4;
+      if (isPensionadoTwo()) return 6;
       if (plan.value === 'Anual') return 12;
       if (plan.value === 'Trimestral') return 3;
       return 1;
     }
-    function regularPlanEligible(){
-      return isRegularQuarterly() || isRegularAnnual();
+    function planAmountEligible(){
+      return isRegularQuarterly() || isRegularAnnual() || isPensionadoTwo();
     }
     function suggestedPlanAmount(){
-      if (isRegularQuarterly()) return quarterlySuggested();
+      if (isRegularQuarterly() || isPensionadoTwo()) return installmentSuggested();
       if (isRegularAnnual()) return annualBase();
       return 0;
     }
+    function configureInstallments(){
+      const count = isRegularQuarterly() ? 3 : (isPensionadoTwo() ? 2 : 0);
+      const previous = Number(installment.value || 1);
+      installment.innerHTML = '';
+      for (let i = 1; i <= count; i++) {
+        const option = document.createElement('option');
+        option.value = String(i);
+        option.textContent = i + ' de ' + count;
+        installment.appendChild(option);
+      }
+      if (count) installment.value = String(Math.min(previous, count));
+      installmentLabel.textContent = count ? ('Parcialidad del plan · ' + count + ' pagos') : 'Parcialidad';
+      installmentNote.textContent = count ? ('Las ' + count + ' parcialidades completan la anualidad.') : '';
+    }
     function refreshPlanAmount(resetValue){
       const quarterly = isRegularQuarterly();
-      const eligible = regularPlanEligible();
-      const accountingYear = quarterly || plan.value === 'Anual';
-      installmentWrap.style.display = quarterly ? '' : 'none';
-      installment.disabled = !quarterly;
+      const pensionadoTwo = isPensionadoTwo();
+      const installmentPlan = quarterly || pensionadoTwo;
+      const eligible = planAmountEligible();
+      const accountingYear = installmentPlan || plan.value === 'Anual';
+      configureInstallments();
+      installmentWrap.style.display = installmentPlan ? '' : 'none';
+      installment.disabled = !installmentPlan;
       planAmountWrap.style.display = eligible ? '' : 'none';
       planAmount.disabled = !eligible;
       startWrap.style.display = accountingYear ? 'none' : '';
@@ -186,6 +215,11 @@
         startNote.textContent = 'Año contable fijo: 27/07/2026 al 30/06/2027.';
         planAmountLabel.textContent = 'Importe base de esta parcialidad';
         planAmountNote.textContent = 'Sugerido: 1/3 de la anualidad con 1 mes condonado. Editable para este pago.';
+      } else if (pensionadoTwo) {
+        startLabel.textContent = 'Mes inicial de la anualidad';
+        startNote.textContent = 'Año contable fijo: 27/07/2026 al 30/06/2027.';
+        planAmountLabel.textContent = 'Importe base de esta parcialidad';
+        planAmountNote.textContent = 'Sugerido: 1/2 de la anualidad del Pensionado/Jubilado. Editable para este pago.';
       } else if (isRegularAnnual()) {
         startLabel.textContent = 'Mes inicial de la anualidad';
         startNote.textContent = 'Año contable fijo: 27/07/2026 al 30/06/2027.';
@@ -203,7 +237,7 @@
     function refreshDues(){
       const months = monthsForPlan();
       let baseTotal;
-      if (regularPlanEligible()) {
+      if (planAmountEligible()) {
         baseTotal = Math.max(0, Number(planAmount.value || suggestedPlanAmount()));
       } else {
         const effectiveMonthly = specialEnabled.checked ? Math.max(0, Number(special.value || 0)) : monthly;
