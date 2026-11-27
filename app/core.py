@@ -19,7 +19,7 @@ from reportlab.lib.units import mm
 from reportlab.lib.utils import ImageReader
 
 from .database import Base, engine, get_db, SessionLocal
-from .models import Member, MemberPhoto, FamilyMember, Membership, Payment, PoolPass, ClubSetting, MemberBillingProfile, MonthlyCharge, ManualDebt, ManualDebtCancellation, DebtPaymentAllocation, PaymentAudit, User
+from .models import Member, MemberPhoto, FamilyMember, Membership, Payment, PoolPass, ClubSetting, MemberBillingProfile, MonthlyCharge, ManualDebt, ManualDebtCancellation, DebtPaymentAllocation, PaymentAudit, BalanceAdjustment, User
 from .public_models import PublicRental, PublicRentalPayment
 from .auth import hash_password, verify_password, password_needs_rehash
 
@@ -177,6 +177,11 @@ def pool_accounting_access_dates(plan_type: str, installment: int = 0):
             return date(2026, 11, 1), date(2027, 2, 28)
         if installment == 3:
             return date(2027, 3, 1), POOL_ACCOUNTING_END
+    if label.startswith("pensionado anual"):
+        if installment == 1:
+            return POOL_ACCOUNTING_START, date(2026, 12, 31)
+        if installment == 2:
+            return date(2027, 1, 1), POOL_ACCOUNTING_END
     return None
 
 
@@ -198,6 +203,13 @@ def normalize_pool_accounting_passes(db: Session):
             except (TypeError, ValueError, IndexError):
                 installment = 0
             dates = pool_accounting_access_dates("Trimestral anual", installment)
+
+        elif label.startswith("Pensionado anual "):
+            try:
+                installment = int(label.split("Pensionado anual ", 1)[1].split("/", 1)[0])
+            except (TypeError, ValueError, IndexError):
+                installment = 0
+            dates = pool_accounting_access_dates("Pensionado anual", installment)
 
         if dates and (pool_pass.start_date != dates[0] or pool_pass.end_date != dates[1]):
             pool_pass.start_date, pool_pass.end_date = dates
@@ -553,6 +565,41 @@ def require_admin(request: Request, db: Session):
     return u
 
 
+PRIMARY_ADMIN_SETTING_KEY = "primary_admin_user_id"
+
+
+def primary_admin_id(db: Session):
+    setting = db.query(ClubSetting).filter(ClubSetting.key == PRIMARY_ADMIN_SETTING_KEY).first()
+    configured_id = None
+    if setting and (setting.value or "").isdigit():
+        configured_id = int(setting.value)
+        configured = db.get(User, configured_id)
+        if configured and configured.role == "admin" and configured.active:
+            return configured_id
+
+    first = db.query(User).filter(User.role == "admin", User.active == True).order_by(User.id.asc()).first()
+    if not first:
+        return None
+
+    if setting:
+        setting.value = str(first.id)
+    else:
+        db.add(ClubSetting(key=PRIMARY_ADMIN_SETTING_KEY, value=str(first.id)))
+    db.commit()
+    return first.id
+
+
+def is_primary_admin(user: User | None, db: Session):
+    return bool(user and user.active and user.role == "admin" and user.id == primary_admin_id(db))
+
+
+def require_primary_admin(request: Request, db: Session):
+    user = require_admin(request, db)
+    if not is_primary_admin(user, db):
+        raise HTTPException(403, "Esta función está reservada al administrador principal.")
+    return user
+
+
 def require_member(request: Request, db: Session):
     # Se conserva para compatibilidad con sesiones antiguas de socios.
     u = auth_user(request, db)
@@ -841,7 +888,7 @@ def logout(request: Request):
 
 @app.get("/admin", response_class=HTMLResponse)
 def admin_dashboard(request: Request, db: Session = Depends(get_db)):
-    require_admin(request, db)
+    current_admin = require_admin(request, db)
     sync_finances(db)
     members = db.query(Member).order_by(Member.created_at.desc()).all()
     active = sum(1 for m in members if m.active)
@@ -863,6 +910,7 @@ def admin_dashboard(request: Request, db: Session = Depends(get_db)):
         "monthly_fee": monthly_fee_amount(db, "Regular"),
         "monthly_fee_pensionado": monthly_fee_amount(db, "Pensionado"),
         "member_type_map": {m.id: member_billing_type(db, m.id) for m in members},
+        "is_primary_admin": is_primary_admin(current_admin, db),
     })
 
 
