@@ -322,6 +322,11 @@ def ensure_monthly_charges(db: Session, target_day: date | None = None, update_c
             db.add(MonthlyCharge(member_id=member.id, period=period, base_amount=amount, late_fee=0, paid_amount=0, due_date=due))
             changed = True
         elif charge and update_current_amount and (charge.paid_amount or 0) == 0:
+            if db.query(BalanceAdjustment.id).filter(
+                BalanceAdjustment.target_type == "monthly",
+                BalanceAdjustment.target_id == charge.id,
+            ).first():
+                continue
             linked_ids = [
                 payment_id for (payment_id,) in db.query(DebtPaymentAllocation.payment_id).filter(
                     DebtPaymentAllocation.target_type == "monthly",
@@ -351,6 +356,12 @@ def refresh_late_fees(db: Session, target_day: date | None = None):
     changed = False
     charges = db.query(MonthlyCharge).all()
     for charge in charges:
+        # Un ajuste del administrador principal prevalece sobre el recálculo automático.
+        if db.query(BalanceAdjustment.id).filter(
+            BalanceAdjustment.target_type == "monthly",
+            BalanceAdjustment.target_id == charge.id,
+        ).first():
+            continue
         # Si al terminar el día 30 no está liquidada, se carga 10% de la mensualidad base.
         base_pending = round((charge.base_amount or 0) - (charge.paid_amount or 0), 2)
         if target_day > charge.due_date and base_pending > 0 and (charge.late_fee or 0) == 0:

@@ -15,9 +15,10 @@ from .database import get_db, engine
 from .models import (
     Member, MemberPhoto, FamilyMember, Membership, Payment, PoolPass,
     ClubSetting, MemberBillingProfile, MonthlyCharge, ManualDebt,
-    DebtPaymentAllocation, User,
+    DebtPaymentAllocation, BalanceAdjustment, User,
 )
 from .auth import hash_password, password_policy_error
+from .core import primary_admin_id, is_primary_admin
 
 BASE_DIR = Path(__file__).resolve().parent
 router = APIRouter()
@@ -41,6 +42,7 @@ def database_stats(db: Session):
         "Mensualidades": db.query(MonthlyCharge).count(),
         "Adeudos manuales": db.query(ManualDebt).count(),
         "Asignaciones de pagos": db.query(DebtPaymentAllocation).count(),
+        "Ajustes de saldo": db.query(BalanceAdjustment).count(),
         "Familiares": db.query(FamilyMember).count(),
         "Membresías": db.query(Membership).count(),
         "Pases de alberca": db.query(PoolPass).count(),
@@ -201,6 +203,8 @@ def render_settings(request: Request, db: Session, current: User, error: str = "
         "updated": request.query_params.get("actualizado") == "1",
         "cleaned": request.query_params.get("limpieza") == "1",
         "cleaned_count": request.query_params.get("eliminados", "0"),
+        "primary_admin_id": primary_admin_id(db),
+        "is_primary_admin": is_primary_admin(current, db),
         "error": error,
     })
 
@@ -240,6 +244,8 @@ def toggle_admin(user_id: int, request: Request, db: Session = Depends(get_db)):
         raise HTTPException(404)
     if target.id == current.id and target.active:
         return render_settings(request, db, current, "No puedes desactivar tu propio acceso mientras estás usando el sistema.")
+    if target.id == primary_admin_id(db) and target.id != current.id:
+        return render_settings(request, db, current, "La cuenta del administrador principal no puede ser desactivada por otro administrador.")
     if target.active:
         active_admins = db.query(User).filter(User.role == "admin", User.active == True).count()
         if active_admins <= 1:

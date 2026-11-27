@@ -12,7 +12,7 @@
 <p>Crea cuentas exclusivas para personal autorizado. No es necesario asociarlas a un socio.</p>
 <form class="compact-form" action="/admin/configuracion/administradores/nuevo" method="post">
 <label>Correo<input name="email" type="email" required placeholder="administrador@correo.com"></label>
-<label>Contraseña inicial<input name="password" type="password" minlength="8" required><small>Mínimo 8 caracteres.</small></label>
+<label>Contraseña inicial<input name="password" type="password" minlength="12" required><small>Mínimo 12 caracteres.</small></label>
 <button>Crear administrador</button>
 </form>
 </section>
@@ -30,14 +30,22 @@
 <div class="section-title"><div><span class="eyebrow">ADMINISTRADORES</span><h2>Usuarios administrativos</h2></div><span>{{admins|length}} cuenta(s)</span></div>
 <div class="table-wrap"><table><thead><tr><th>Correo</th><th>Estatus</th><th>Contraseña</th><th>Acción</th></tr></thead><tbody>
 {% for a in admins %}<tr>
-<td><strong>{{a.email}}</strong>{% if a.id == current.id %}<small>Sesión actual</small>{% endif %}</td>
+<td><strong>{{a.email}}</strong>{% if a.id == primary_admin_id %} <span class="badge warning">PRINCIPAL</span>{% endif %}{% if a.id == current.id %}<small>Sesión actual</small>{% endif %}</td>
 <td><span class="badge {{'success' if a.active else 'danger'}}">{{'Activo' if a.active else 'Desactivado'}}</span></td>
-<td><form class="compact-form" action="/admin/configuracion/administradores/{{a.id}}/password" method="post"><input name="password" type="password" minlength="8" placeholder="Nueva contraseña" required><button class="secondary">Cambiar</button></form></td>
+<td><form class="compact-form" action="/admin/configuracion/administradores/{{a.id}}/password" method="post"><input name="password" type="password" minlength="12" placeholder="Nueva contraseña" required><button class="secondary">Cambiar</button></form></td>
 <td><form action="/admin/configuracion/administradores/{{a.id}}/toggle" method="post"><button class="secondary" {% if a.id == current.id and a.active %}disabled title="No puedes desactivar tu propia sesión"{% endif %}>{{'Desactivar' if a.active else 'Activar'}}</button></form></td>
 </tr>{% endfor %}
 </tbody></table></div>
 <small>Por seguridad, no se permite desactivar la cuenta con la que estás conectado ni dejar el sistema sin administradores activos.</small>
 </section>
+
+{% if is_primary_admin %}
+<section class="card">
+<div class="section-title"><div><span class="eyebrow">ADMINISTRADOR PRINCIPAL</span><h2>Ajustes de saldo</h2></div><span class="badge warning">Acceso exclusivo</span></div>
+<p>Corrige saldos originados por malas capturas sin eliminar pagos ni perder el historial. Cada modificación guarda valor anterior, valor nuevo, motivo, fecha y administrador.</p>
+<div class="actions"><a class="btn" href="/admin/ajustes-saldo">Abrir ajustes de saldo</a></div>
+</section>
+{% endif %}
 
 <section class="card">
 <div class="section-title"><div><span class="eyebrow">RESPALDO</span><h2>Respaldar base de datos</h2></div><span class="badge success">Descarga segura</span></div>
